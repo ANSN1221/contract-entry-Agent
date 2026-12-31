@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from app.models import TaskStatus
 
@@ -17,7 +17,9 @@ class TaskCreate(BaseModel):
     file_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
     file_path: str = Field(min_length=1, max_length=512)
     doc_id: str | None = Field(
-        default=None, max_length=16, description="检索库里的文档 ID，如 DOC012"
+        default=None,
+        pattern=r"^[A-Za-z0-9][A-Za-z0-9_-]{0,15}$",
+        description="检索库里的文档 ID，如 DOC012",
     )
 
 
@@ -30,6 +32,7 @@ class TaskOut(BaseModel):
     original_filename: str
     file_sha256: str
     file_path: str
+    doc_id: str | None = None
     round_count: int
     attempt: int
     error_code: str | None
@@ -85,6 +88,18 @@ class ConfirmIn(BaseModel):
     confirm_token: str = Field(min_length=8, max_length=64)
     fields: list[FieldUpdate] = Field(default_factory=list)
     version: int | None = Field(default=None, ge=0, description="带上则做乐观锁校验")
+
+    @model_validator(mode="after")
+    def reject_duplicate_field_keys(self) -> ConfirmIn:
+        seen: set[str] = set()
+        duplicates: list[str] = []
+        for item in self.fields:
+            if item.field_key in seen:
+                duplicates.append(item.field_key)
+            seen.add(item.field_key)
+        if duplicates:
+            raise ValueError(f"fields 中存在重复字段：{sorted(set(duplicates))}")
+        return self
 
 
 class RunOut(BaseModel):

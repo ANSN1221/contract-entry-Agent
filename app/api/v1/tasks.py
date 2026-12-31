@@ -7,7 +7,7 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, Header, Query, Request, Response, status
 from sqlmodel import Session
 
-from app.errors import NotFound, ServiceUnavailable
+from app.errors import Conflict, NotFound, ServiceUnavailable
 from app.models import Task, TaskStatus
 from app.repository import repository
 from app.schemas import (
@@ -61,8 +61,12 @@ def get_task(task_id: str, session: SessionDep) -> TaskDetail:
         raise NotFound("任务不存在", detail={"task_id": task_id})
     records = repository.list_transitions(session, task_id)
     fields = repository.list_fields(session, task_id)
+    detail = task.model_dump()
+    # 确认凭证只在「待确认且尚未使用」时下发；终态/失败详情不应继续泄露旧 token
+    if task.status != TaskStatus.AWAIT_CONFIRM.value or task.confirm_token_used_at is not None:
+        detail["confirm_token"] = None
     return TaskDetail(
-        **task.model_dump(),
+        **detail,
         transitions=[TransitionOut.model_validate(record) for record in records],
         fields=[FieldOut.model_validate(field) for field in fields],
     )
@@ -100,6 +104,20 @@ async def run_task(
     task = repository.get(session, task_id)
     if task is None:
         raise NotFound("任务不存在", detail={"task_id": task_id})
+
+    # 入队前先挡住终态/执行中的任务，避免 wait=false 返回 202 后 worker 才发现冲突
+    if task.is_terminal:
+        raise Conflict(
+            code="TASK_TERMINAL",
+            message=f"任务已处于终态（{task.status}），不能再执行",
+            detail={"task_id": task_id, "status": task.status},
+        )
+    if task.status == TaskStatus.RUNNING.value and not resume:
+        raise Conflict(
+            code="ALREADY_RUNNING",
+            message="任务正在执行中",
+            detail={"task_id": task_id},
+        )
 
     runner = getattr(request.app.state, "runner", None)
     if runner is None:  # 极端情况：未走 lifespan（例如裸调用 create_app）
