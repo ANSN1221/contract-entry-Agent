@@ -40,7 +40,8 @@ def _parse_last_event_id(raw: str | None) -> int | None:
     if not raw:
         return None
     text = raw.strip()
-    if not text.isdigit():
+    # str.isdigit() 接受「²」等非 ASCII 数字字符，但 int() 会抛 ValueError
+    if not (text.isascii() and text.isdigit()):
         return None
     if len(text) > 19:
         return None

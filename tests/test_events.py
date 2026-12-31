@@ -159,6 +159,15 @@ def test_invalid_last_event_id_falls_back_to_since(
     assert [f["event"] for f in frames(resp.text)] == ["task.done"]
 
 
+def test_non_ascii_digit_last_event_id_is_ignored() -> None:
+    """str.isdigit() 对「²」返回 True，但 int() 会抛错，解析时必须只认 ASCII 数字。"""
+    from app.api.v1.events import _parse_last_event_id
+
+    assert _parse_last_event_id("\u00b2") is None
+    assert _parse_last_event_id("\u0663") is None
+    assert _parse_last_event_id("7") == 7
+
+
 def test_out_of_range_since_rejected(api_client: TestClient, file_db: Database) -> None:
     task_id = seed_task(file_db, status=TaskStatus.DONE.value)
     resp = api_client.get(
