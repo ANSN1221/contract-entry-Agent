@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import tempfile
 from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
@@ -26,8 +28,9 @@ def settings() -> Settings:
 
 
 @pytest.fixture()
-def client(settings: Settings):
-    with TestClient(create_app(settings)) as test_client:
+def client() -> Iterator[TestClient]:
+    """接口测试也走独立内存库，不能在仓库里生成 data/app.db 或依赖本地迁移状态。"""
+    with make_client(env="test", log_level="WARNING", rate_limit_per_minute=0) as test_client:
         yield test_client
 
 
@@ -50,10 +53,16 @@ def file_db(tmp_path: Path) -> Iterator[Database]:
 
 
 @pytest.fixture()
-def api_client(file_db: Database) -> Iterator[TestClient]:
+def api_client(file_db: Database, tmp_path: Path) -> Iterator[TestClient]:
     """HTTP 集成测试专用：把进程单例数据库换成临时文件库，请求走真实路由链。"""
     set_database(file_db)
-    settings = Settings(_env_file=None, env="test", log_level="WARNING", rate_limit_per_minute=0)
+    settings = Settings(
+        _env_file=None,
+        env="test",
+        log_level="WARNING",
+        rate_limit_per_minute=0,
+        checkpoint_path=str(tmp_path / "checkpoints.db"),
+    )
     try:
         with TestClient(create_app(settings)) as c:
             yield c
@@ -77,7 +86,27 @@ def make_task(**overrides) -> Task:
     return Task(**data)
 
 
-def make_client(**overrides) -> TestClient:
-    """按需改配置造客户端（限流、鉴权这类要特定配置的用例用）。"""
-    base = {"env": "test", "log_level": "WARNING", "rate_limit_per_minute": 0}
-    return TestClient(create_app(Settings(_env_file=None, **{**base, **overrides})))
+@contextmanager
+def make_client(**overrides) -> Iterator[TestClient]:
+    """按需改配置造客户端（限流、鉴权这类要特定配置的用例用）。
+
+    每次调用都换一套独立内存库与临时 checkpoint 文件，用完恢复进程单例，
+    避免测试依赖或污染本地 data/ 目录。
+    """
+    database = Database("sqlite://")
+    database.create_all()
+    set_database(database)
+    with tempfile.TemporaryDirectory() as tmp:
+        base = {
+            "env": "test",
+            "log_level": "WARNING",
+            "rate_limit_per_minute": 0,
+            "database_url": "sqlite://",
+            "checkpoint_path": str(Path(tmp) / "checkpoints.db"),
+        }
+        settings = Settings(_env_file=None, **{**base, **overrides})
+        try:
+            with TestClient(create_app(settings)) as test_client:
+                yield test_client
+        finally:
+            reset_database()
