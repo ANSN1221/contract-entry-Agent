@@ -137,12 +137,49 @@ def test_clause_outside_recall_clears_evidence() -> None:
     assert any("不在召回范围" in w for w in warnings)
 
 
+def test_missing_or_empty_quote_forces_review() -> None:
+    """有值、有合法 clause_id，但没给 quote：证据链不完整，必须压置信度并标红。"""
+    drafts, warnings = parse_fields(
+        payload(
+            fields=[
+                {"key": "party_a", "value": "甲", "confidence": 0.99, "clause_id": "DOC901-C0003"},
+                {
+                    "key": "party_b",
+                    "value": "乙",
+                    "confidence": 0.99,
+                    "clause_id": "DOC901-C0003",
+                    "quote": "   ",
+                },
+            ]
+        ),
+        allowed_clause_ids={"DOC901-C0003"},
+        threshold=0.1,
+    )
+    by_key = {d.field_key: d for d in drafts}
+    for key in ("party_a", "party_b"):
+        assert by_key[key].confidence <= 0.3
+        assert by_key[key].needs_review is True
+    assert any("quote" in w for w in warnings)
+
+
 def test_confidence_is_clamped() -> None:
     drafts, _ = parse_fields(
         payload(
             fields=[
-                {"key": "party_a", "value": "甲", "confidence": 1.8, "clause_id": "DOC901-C0003"},
-                {"key": "party_b", "value": "乙", "confidence": -0.5, "clause_id": "DOC901-C0003"},
+                {
+                    "key": "party_a",
+                    "value": "甲",
+                    "confidence": 1.8,
+                    "clause_id": "DOC901-C0003",
+                    "quote": "甲",
+                },
+                {
+                    "key": "party_b",
+                    "value": "乙",
+                    "confidence": -0.5,
+                    "clause_id": "DOC901-C0003",
+                    "quote": "乙",
+                },
             ]
         ),
         allowed_clause_ids={"DOC901-C0003"},
