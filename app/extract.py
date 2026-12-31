@@ -12,6 +12,7 @@
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
@@ -109,9 +110,14 @@ def collect_clauses(
 
 
 def _clamp_confidence(raw: Any) -> float:
+    # bool 是 int 子类，True 不应被当成 1.0 高置信度
+    if isinstance(raw, bool):
+        return 0.0
     try:
         value = float(raw)
     except (TypeError, ValueError):
+        return 0.0
+    if not math.isfinite(value):
         return 0.0
     return max(0.0, min(1.0, value))
 
@@ -121,7 +127,9 @@ def _normalize_value(raw: Any) -> str | None:
         return None
     if isinstance(raw, bool):
         return "是" if raw else "否"
-    if isinstance(raw, int | float):
+    if isinstance(raw, float):
+        return f"{raw}" if math.isfinite(raw) else None
+    if isinstance(raw, int):
         return f"{raw}"
     text = str(raw).strip()
     return text or None
