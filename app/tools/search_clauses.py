@@ -13,7 +13,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any
+from typing import Annotated, Any
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
@@ -36,8 +36,12 @@ class SearchClausesArgs(BaseModel):
     query: str = Field(min_length=1, max_length=200, description="检索词，保留合同原文术语效果最好")
     top_k: int = Field(default=8, ge=1, le=MAX_TOP_K, description="返回条款条数")
     use_rerank: bool | None = Field(default=None, description="是否启用重排；None 表示跟随配置")
-    doc_ids: list[str] | None = Field(
+    # 显式传空数组会被下游当成「未限定」从而扩大召回范围，这里直接拒绝
+    doc_ids: list[
+        Annotated[str, Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")]
+    ] | None = Field(
         default=None,
+        min_length=1,
         max_length=10,
         description='限定召回文档，如 ["DOC012"]；不传则全库检索',
     )
