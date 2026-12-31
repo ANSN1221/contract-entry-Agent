@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import pytest
 from fastapi.testclient import TestClient
 
 
@@ -17,7 +18,23 @@ def test_healthz_ok(client: TestClient) -> None:
 def test_readyz_ok(client: TestClient) -> None:
     resp = client.get("/readyz")
     assert resp.status_code == 200
-    assert resp.json()["status"] == "ready"
+    body = resp.json()
+    assert body["status"] == "ready"
+    assert body["checks"] == {"db": "ok", "env": "test"}
+
+
+def test_readyz_returns_503_when_database_unavailable(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def broken_database():
+        raise RuntimeError("database offline")
+
+    monkeypatch.setattr("app.api.v1.health.get_database", broken_database)
+    resp = client.get("/readyz")
+    assert resp.status_code == 503
+    body = resp.json()
+    assert body["status"] == "not_ready"
+    assert body["checks"]["db"] == "error"
 
 
 def test_request_id_generated(client: TestClient) -> None:

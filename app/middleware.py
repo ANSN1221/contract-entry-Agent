@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import time
 import uuid
 from collections import defaultdict, deque
@@ -77,13 +78,27 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
         super().__init__(app)
         self.settings = settings
         self._hits: dict[str, deque[float]] = defaultdict(deque)
+        self._last_cleanup = time.monotonic()
 
     def _key(self, request: Request) -> str:
-        # 有凭证按凭证算，否则按来源 IP；避免同一 NAT 下互相拖累
-        token = request.headers.get("Authorization", "")
+        # 有凭证按凭证算，否则按来源 IP；避免同一 NAT 下互相拖累。
+        # 只存凭证的摘要，绝不把原始 token（哪怕是后缀）写进限流键和日志。
+        token = request.headers.get("Authorization", "") or request.headers.get("X-API-Key", "")
         if token:
-            return f"token:{token[-12:]}"
+            digest = hashlib.sha256(token.encode("utf-8")).hexdigest()[:16]
+            return f"token:{digest}"
         return f"ip:{request.client.host if request.client else 'unknown'}"
+
+    def _cleanup(self, now: float) -> None:
+        """定期清掉已经过窗的键，避免大量一次性 IP/token 把字典越撑越大。"""
+        if now - self._last_cleanup < 60.0:
+            return
+        stale = [
+            key for key, window in self._hits.items() if not window or now - window[-1] >= 60.0
+        ]
+        for key in stale:
+            del self._hits[key]
+        self._last_cleanup = now
 
     def _over_limit(self, key: str, now: float, limit: int) -> bool:
         window = self._hits[key]
@@ -99,8 +114,9 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
             return await call_next(request)
 
         limit = self.settings.rate_limit_per_minute
-        key = self._key(request)
         now = time.monotonic()
+        self._cleanup(now)
+        key = self._key(request)
         if self._over_limit(key, now, limit):
             retry_after = max(1, int(60 - (now - self._hits[key][0])))
             log.warning("rate_limited", key=key, limit=limit)
