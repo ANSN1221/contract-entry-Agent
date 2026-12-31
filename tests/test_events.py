@@ -124,6 +124,49 @@ def test_stream_respects_last_event_id(api_client: TestClient, file_db: Database
     assert parsed[0]["id"] == events[1].id
 
 
+def test_huge_last_event_id_header_does_not_500(
+    api_client: TestClient, file_db: Database
+) -> None:
+    """超长/越界 Last-Event-ID 不能触发 int() 限制或 SQLite 溢出变成 500。"""
+    task_id = seed_task(file_db, status=TaskStatus.DONE.value)
+    with file_db.session() as session:
+        emit(session, task_id, EventType.RUNNING, {})
+        emit(session, task_id, EventType.DONE, {})
+
+    resp = api_client.get(
+        f"/api/v1/tasks/{task_id}/events?follow=false",
+        headers={"Last-Event-ID": "9" * 4500},
+    )
+
+    assert resp.status_code == 200
+    assert [f["event"] for f in frames(resp.text)] == ["task.running", "task.done"]
+
+
+def test_invalid_last_event_id_falls_back_to_since(
+    api_client: TestClient, file_db: Database
+) -> None:
+    task_id = seed_task(file_db, status=TaskStatus.DONE.value)
+    with file_db.session() as session:
+        emit(session, task_id, EventType.RUNNING, {})
+        emit(session, task_id, EventType.DONE, {})
+
+    resp = api_client.get(
+        f"/api/v1/tasks/{task_id}/events?follow=false&since=1",
+        headers={"Last-Event-ID": "not-a-number"},
+    )
+
+    assert resp.status_code == 200
+    assert [f["event"] for f in frames(resp.text)] == ["task.done"]
+
+
+def test_out_of_range_since_rejected(api_client: TestClient, file_db: Database) -> None:
+    task_id = seed_task(file_db, status=TaskStatus.DONE.value)
+    resp = api_client.get(
+        f"/api/v1/tasks/{task_id}/events?follow=false&since={2**63}"
+    )
+    assert resp.status_code in {400, 422}
+
+
 def test_stream_since_param(api_client: TestClient, file_db: Database) -> None:
     task_id = seed_task(file_db, status=TaskStatus.DONE.value)
     with file_db.session() as session:
