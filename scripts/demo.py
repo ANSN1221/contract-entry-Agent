@@ -36,7 +36,17 @@ from app.store import get_database  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 FRONTEND_DIST = ROOT / "frontend" / "dist"
-RAG_INDEX = ROOT.parent / "Contract-qa-RAG" / "data" / "processed" / "bm25.json.gz"
+RAG_DIR_NAMES = ("Contract_qa_RAG", "Contract-qa-RAG")
+
+
+def find_rag_index(parent: Path) -> Path | None:
+    """兼容项目一仓库的实际目录名：GitHub 克隆默认是 Contract_qa_RAG，
+    历史 README/脚本有人沿用 Contract-qa-RAG；两处都找，避免误报未建索引。"""
+    for name in RAG_DIR_NAMES:
+        candidate = parent / name / "data" / "processed" / "bm25.json.gz"
+        if candidate.exists():
+            return candidate
+    return None
 
 
 def check(label: str, ok: bool, hint: str = "") -> bool:
@@ -68,6 +78,20 @@ def ensure_schema() -> bool:
 
         command.upgrade(Config(str(ROOT / "alembic.ini")), "head")
         return True
+
+
+def reset_checkpoints(checkpoint_path: str) -> None:
+    """--fresh 时一并清理 SQLite checkpoint，避免旧图状态跨库残留。"""
+    path = Path(checkpoint_path)
+    if not path.is_absolute():
+        path = ROOT / path
+    removed = False
+    for candidate in (path, Path(str(path) + "-wal"), Path(str(path) + "-shm")):
+        if candidate.exists():
+            candidate.unlink()
+            removed = True
+    if removed:
+        print(f"  已清空演示 checkpoint：{path}")
 
 
 def reset_database(database_url: str) -> None:
@@ -103,6 +127,7 @@ def main() -> int:
 
     if args.fresh:
         reset_database(settings.database_url)
+        reset_checkpoints(settings.checkpoint_path)
 
     check("DEEPSEEK_API_KEY 已配置", bool(settings.deepseek_api_key), "在 .env 里填 LLM 密钥")
     check(
@@ -112,10 +137,11 @@ def main() -> int:
     )
     ensure_schema()
     check("数据库表就绪", True)
+    rag_index = find_rag_index(ROOT.parent)
     check(
         "项目一索引已构建",
-        RAG_INDEX.exists(),
-        "cd ../Contract-qa-RAG && uv run contract-qa index",
+        rag_index is not None,
+        "在项目一仓库（Contract_qa_RAG）执行 uv run contract-qa index",
     )
     has_ui = FRONTEND_DIST.exists()
     check("前端产物已构建", has_ui, "cd frontend && npm install && npm run build")
