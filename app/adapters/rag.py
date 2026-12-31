@@ -6,10 +6,13 @@
 
 from __future__ import annotations
 
+import os
+import threading
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from typing import Any
 
-from app.config import Settings
+from app.config import Settings, get_settings
 from app.log import get_logger
 
 log = get_logger("app.adapters.rag")
@@ -45,12 +48,62 @@ class ClauseHit:
         return text[:140] + ("…" if len(text) > 140 else "")
 
 
+_retriever_lock = threading.Lock()
+_retriever_cache: tuple[tuple[object, ...], Any] | None = None
+
+
+def _qa_settings(settings: Settings):  # noqa: ANN202
+    """把本项目的模型配置桥接成项目一的配置，避免用户重复填两套密钥。
+
+    项目一读取 LLM_* / EMBEDDING_*；本项目按 README 只填 DEEPSEEK_* 与
+    SILICONFLOW_*。检索只需要 Embedding 配置，缺这一层桥接时，即便按 README
+    配置了 SILICONFLOW_API_KEY，首次检索仍会报「缺少 EMBEDDING_API_KEY」。
+    项目一自己的 .env / 环境变量优先，未设置时才回落到本项目 Settings。
+    """
+    from contract_qa.config import get_settings as get_qa_settings
+
+    qa = get_qa_settings()
+    embedding_key = qa.embedding_api_key or settings.siliconflow_api_key
+    embedding_base = qa.embedding_base_url or settings.siliconflow_base_url
+    embedding_model = os.environ.get("EMBEDDING_MODEL") or qa.embedding_model
+    if embedding_model == "BAAI/bge-m3" and settings.embedding_model != "BAAI/bge-m3":
+        embedding_model = settings.embedding_model
+    return replace(
+        qa,
+        embedding_api_key=embedding_key,
+        embedding_base_url=embedding_base.rstrip("/"),
+        embedding_model=embedding_model,
+    )
+
+
 def _retriever(settings: Settings | None = None):  # noqa: ANN202
+    """返回与当前配置匹配的检索器；配置或索引路径变化时自动重建缓存。"""
+    global _retriever_cache
     try:
-        from contract_qa.retrieval import get_retriever
+        from contract_qa.retrieval import Retriever
     except ModuleNotFoundError as exc:  # 包没装
         raise RagUnavailable(_INSTALL_HINT) from exc
-    return get_retriever()
+    entry_settings = settings or get_settings()
+    qa = _qa_settings(entry_settings)
+    key = (
+        qa.embedding_api_key,
+        qa.embedding_base_url,
+        qa.embedding_model,
+        qa.chroma_path,
+        qa.processed_dir,
+        qa.bm25_weight,
+        qa.dense_weight,
+        qa.rerank_enabled,
+        qa.rerank_api_key,
+        qa.rerank_base_url,
+        qa.rerank_model,
+    )
+    with _retriever_lock:
+        if _retriever_cache is not None and _retriever_cache[0] == key:
+            return _retriever_cache[1]
+        retriever = Retriever(qa)
+        _retriever_cache = (key, retriever)
+        return retriever
 
 
 def get_clause(clause_id: str) -> ClauseHit | None:
