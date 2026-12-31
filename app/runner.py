@@ -413,7 +413,13 @@ def build_runner(settings: Settings, database: Database) -> TaskRunner:
         return run_tool(
             "verify_extraction",
             {"field_key": field_key, "value": value, "clause_id": clause_id},
-            context=ToolContext(extras={"get_clause": get_clause}),
+            context=ToolContext(
+                extras={
+                    "get_clause": get_clause,
+                    "settings": settings,
+                    "verify_with_llm": settings.verify_with_llm,
+                }
+            ),
         )
 
     deps = GraphDeps(
