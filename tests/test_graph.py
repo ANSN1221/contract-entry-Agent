@@ -112,6 +112,18 @@ def test_missing_fields_are_marked_for_review() -> None:
     assert len(result["review_keys"]) >= 9
 
 
+def test_draft_without_quote_still_needs_confirmation() -> None:
+    """即使阈值设得很低、verify 全支持，缺 quote 的字段也不能自动 done。"""
+    payload = fields_payload(12)
+    payload["fields"][0]["quote"] = None
+    client = FakeClient([payload])
+    deps = GraphDeps(retriever=retriever, client=client, verify=ok_verify, threshold=0.1)
+    result = run(build_graph(deps))
+
+    assert result["outcome"] == "await_confirm"
+    assert payload["fields"][0]["key"] in result["review_keys"]
+
+
 # ---------- 校验与重抽 ----------
 
 

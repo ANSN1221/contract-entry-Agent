@@ -154,8 +154,10 @@ def _decide(state: ExtractionState, deps: GraphDeps) -> ExtractionState:
     if not filled:
         return {"outcome": "failed", "error": state.get("error") or "未抽到任何字段"}
 
-    # unverified 也算「不能自动通过」：无法核对的字段必须过人眼
-    unverified = any(status != "supported" for status in state.get("verified", {}).values())
+    # 每个有值字段都必须有 supported 结论；既没有校验记录（如无出处被跳过）
+    # 或结论不是 supported（unverified/unsupported），都必须过人眼。
+    verified = state.get("verified", {})
+    unverified = any(verified.get(draft.get("field_key")) != "supported" for draft in filled)
     needs_human = bool(state.get("review_keys")) or bool(state.get("unsupported")) or unverified
     return {"outcome": "await_confirm" if needs_human else "done"}
 

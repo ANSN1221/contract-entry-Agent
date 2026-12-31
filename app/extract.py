@@ -168,11 +168,15 @@ def parse_fields(
             quote = None
             confidence = min(confidence, 0.3)
 
+        evidence_missing = value is not None and (not clause_id or not quote)
         if value is not None and not clause_id:
             confidence = min(confidence, 0.3)
             warnings.append(f"{key} 有值但无出处，降为待确认")
+        if value is not None and not quote:
+            confidence = min(confidence, 0.3)
+            warnings.append(f"{key} 有值但缺少原文引用 quote，降为待确认")
 
-        needs_review = value is None or confidence < threshold
+        needs_review = value is None or confidence < threshold or evidence_missing
         drafts.append(
             FieldDraft(
                 field_key=key,
