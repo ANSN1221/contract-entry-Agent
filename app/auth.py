@@ -100,6 +100,13 @@ def verify_token(token: str, *, secret: str, now: int | None = None) -> Principa
         raise Unauthorized("凭证格式不正确")
 
     _, body, signature = parts
+    try:
+        # 签名算法只处理 ASCII：非 ASCII 的 body/signature 会让 encode 或
+        # compare_digest 抛 UnicodeEncodeError/TypeError，必须在入口转成 401
+        body.encode("ascii")
+        signature.encode("ascii")
+    except UnicodeEncodeError as exc:
+        raise Unauthorized("凭证格式不正确") from exc
     if not hmac.compare_digest(signature, _sign(body, secret)):
         raise Unauthorized("凭证签名校验失败")
 
