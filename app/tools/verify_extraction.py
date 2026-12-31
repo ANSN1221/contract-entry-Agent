@@ -22,7 +22,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from app.adapters.rag import RagUnavailable
 from app.adapters.rag import get_clause as default_get_clause
-from app.config import get_settings
+from app.config import Settings, get_settings
 from app.llm import LlmError, parse_json_object
 from app.log import get_logger
 from app.models import CONTRACT_FIELD_KEYS
@@ -43,6 +43,9 @@ class VerifyExtractionArgs(BaseModel):
 
 
 _DIGIT_TRANSLATION = str.maketrans("０１２３４５６７８９．，", "0123456789.,")
+_NUMERIC_VALUE = re.compile(r"\d+(?:\.\d+)?%?")
+_TRUE_STRINGS = frozenset({"true", "1", "yes", "y", "是"})
+_FALSE_STRINGS = frozenset({"false", "0", "no", "n", "否"})
 
 
 def normalize(text: str) -> str:
@@ -56,16 +59,40 @@ def rule_check(value: str, clause_text: str) -> bool:
     needle = normalize(value)
     if not needle:
         return False
-    return needle in normalize(clause_text)
+    text = normalize(clause_text)
+    if _NUMERIC_VALUE.fullmatch(needle):
+        # 纯数值必须占独立数字边界：「5」不能命中「15%」，「1280000」不能命中「12800000」
+        return re.search(rf"(?<![\d.]){re.escape(needle)}(?![\d.])", text) is not None
+    return needle in text
 
 
-def llm_judge(messages_builder: Callable[[str, str, str], list[dict[str, str]]]) -> Judge:
+def _as_bool(value: Any, default: bool = False) -> bool:
+    """模型判官常把布尔值写成字符串，避免 bool("false") 被当成 True。"""
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str):
+        text = value.strip().lower()
+        if text in _TRUE_STRINGS:
+            return True
+        if text in _FALSE_STRINGS:
+            return False
+        return default
+    if isinstance(value, int | float):
+        return bool(value)
+    return default
+
+
+def llm_judge(
+    messages_builder: Callable[[str, str, str], list[dict[str, str]]],
+    *,
+    settings: Settings | None = None,
+) -> Judge:
     """构造一个走 DeepSeek 的判官。抽成工厂是为了测试能直接换掉。"""
 
     def _judge(field_key: str, value: str, clause_text: str) -> dict[str, Any]:
         from app.llm import LlmClient
 
-        with LlmClient() as client:
+        with LlmClient(settings) as client:
             result = client.chat(
                 messages_builder(field_key, value, clause_text),
                 json_mode=True,
@@ -114,12 +141,14 @@ def handle(args: VerifyExtractionArgs, context: ToolContext) -> dict[str, Any]:
     if rule_check(args.value, clause.text):
         return _result(args, "supported", "rule", "原文逐字包含该值", clause)
 
-    settings = get_settings()
+    settings = context.extras.get("settings") or get_settings()
     use_llm = context.extras.get("verify_with_llm", settings.verify_with_llm)
     if not use_llm:
         return _result(args, "unverified", "none", "规则层未命中，且未启用模型复核", clause)
 
-    judge: Judge = context.extras.get("judge") or llm_judge(_build_judge_messages)
+    judge: Judge = context.extras.get("judge") or llm_judge(
+        _build_judge_messages, settings=settings
+    )
     try:
         verdict = judge(args.field_key, args.value, clause.text)
     except LlmError as exc:
@@ -127,7 +156,7 @@ def handle(args: VerifyExtractionArgs, context: ToolContext) -> dict[str, Any]:
         log.warning("verify_llm_failed", clause_id=args.clause_id, error=str(exc))
         return _result(args, "unverified", "none", f"模型复核失败：{exc}", clause)
 
-    supported = bool(verdict.get("supported"))
+    supported = _as_bool(verdict.get("supported"), False)
     reason = str(verdict.get("reason") or "").strip() or ("原文支持" if supported else "原文不支持")
     return _result(args, "supported" if supported else "unsupported", "llm", reason, clause)
 
