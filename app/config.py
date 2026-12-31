@@ -5,6 +5,7 @@ from __future__ import annotations
 from functools import lru_cache
 from typing import Literal
 
+from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -27,32 +28,32 @@ class Settings(BaseSettings):
 
     # LLM：DeepSeek 负责抽取与生成
     deepseek_api_key: str = ""
-    deepseek_base_url: str = "https://api.deepseek.com"
+    deepseek_base_url: str = Field(default="https://api.deepseek.com", min_length=1)
     deepseek_model: str = "deepseek-chat"
-    llm_timeout_seconds: float = 60.0
-    llm_max_retries: int = 3
-    llm_retry_base_delay: float = 0.5
+    llm_timeout_seconds: float = Field(default=60.0, gt=0)
+    llm_max_retries: int = Field(default=3, ge=1, le=10)
+    llm_retry_base_delay: float = Field(default=0.5, ge=0)
 
     # Embedding：硅基流动，OpenAI 兼容协议
     siliconflow_api_key: str = ""
-    siliconflow_base_url: str = "https://api.siliconflow.cn/v1"
+    siliconflow_base_url: str = Field(default="https://api.siliconflow.cn/v1", min_length=1)
     embedding_model: str = "BAAI/bge-m3"
 
     # 抽取与校验
-    extract_confidence_threshold: float = 0.7  # 低于此值进确认卡标红
+    extract_confidence_threshold: float = Field(default=0.7, ge=0.0, le=1.0)  # 低于此值标红
     verify_with_llm: bool = True  # 规则层没比对出来时，是否再让模型判一次
 
     # 后台执行器
-    runner_workers: int = 2  # 0 表示不启动 worker（测试用）
-    runner_timeout_seconds: float = 120.0  # 单任务执行上限
-    max_attempts: int = 3  # 同一任务最多执行次数，超了进死信
+    runner_workers: int = Field(default=2, ge=0)  # 0 表示不启动 worker（测试用）
+    runner_timeout_seconds: float = Field(default=120.0, gt=0)  # 单任务执行上限
+    max_attempts: int = Field(default=3, ge=1)  # 同一任务最多执行次数，超了进死信
     checkpoint_path: str = "data/checkpoints.db"  # LangGraph 断点存储
 
     # 鉴权：三项都不为空才算开启。dev 留空放行，prod 留空直接拒绝（fail closed）
     api_token: str = ""  # 长期静态 token，开发/内网用
     api_token_secret: str = ""  # 签名密钥，配了才能签发短期 token
-    api_token_ttl_seconds: int = 3600  # 短期 token 默认有效期
-    rate_limit_per_minute: int = 120
+    api_token_ttl_seconds: int = Field(default=3600, gt=0)  # 短期 token 默认有效期
+    rate_limit_per_minute: int = Field(default=120, ge=0)
 
     @property
     def is_prod(self) -> bool:
