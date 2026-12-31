@@ -225,8 +225,9 @@ class TaskRunner:
                 log.warning("task_dead_letter", task_id=task_id, attempts=task.attempt)
                 return DEAD
 
-            if task.status == TaskStatus.PENDING.value:
-                transition(session, task, TaskStatus.RUNNING, reason="调度器领取", actor="runner")
+            if task.status in {TaskStatus.PENDING.value, TaskStatus.AWAIT_CONFIRM.value}:
+                reason = "调度器领取" if task.status == TaskStatus.PENDING.value else "重新抽取"
+                transition(session, task, TaskStatus.RUNNING, reason=reason, actor="runner")
                 emit(session, task_id, EventType.RUNNING, {"attempt": task.attempt + 1})
             elif task.status == TaskStatus.RUNNING.value and not resume:
                 raise Conflict(

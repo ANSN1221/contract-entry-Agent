@@ -270,6 +270,38 @@ async def test_attempt_counter_increments(db: Database) -> None:
     assert get_task(db, task_id).attempt == 1
 
 
+async def test_reextract_from_await_confirm_returns_to_running(db: Database) -> None:
+    """确认卡上点「重新抽取」必须走 await_confirm -> running -> await_confirm 合法迁移。"""
+    runner = make_runner(db, FakeGraph(make_result("await_confirm")))
+    task_id = create_task(db)
+    first = await runner.run_task(task_id)
+    assert first.status == TaskStatus.AWAIT_CONFIRM.value
+
+    second = await runner.run_task(task_id)
+
+    assert second.status == TaskStatus.AWAIT_CONFIRM.value
+    assert transitions(db, task_id) == [
+        "pending->running",
+        "running->await_confirm",
+        "await_confirm->running",
+        "running->await_confirm",
+    ]
+    assert get_task(db, task_id).attempt == 2
+    assert second.confirm_token == first.confirm_token
+
+
+async def test_reextract_from_await_confirm_failure_marks_failed(db: Database) -> None:
+    runner = make_runner(db, FakeGraph(make_result("await_confirm")))
+    task_id = create_task(db)
+    await runner.run_task(task_id)
+
+    failing = make_runner(db, FakeGraph(error=RuntimeError("模型挂了")))
+    outcome = await failing.run_task(task_id)
+
+    assert outcome.status == TaskStatus.FAILED.value
+    assert transitions(db, task_id)[-2:] == ["await_confirm->running", "running->failed"]
+
+
 # ---------- 死信 ----------
 
 
