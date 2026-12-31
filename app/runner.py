@@ -72,12 +72,14 @@ class TaskRunner:
         settings: Settings,
         workers: int | None = None,
         graph_factory: Callable[[], Awaitable[tuple[Any, Any]]] | None = None,
+        on_stop: Callable[[], None] | None = None,
     ) -> None:
         self.database = database
         self.graph = graph
         self.settings = settings
         self.workers = settings.runner_workers if workers is None else workers
         self.graph_factory = graph_factory
+        self._on_stop = on_stop
         self._checkpoint_conn: Any = None
         self._queue: asyncio.Queue[str] = asyncio.Queue()
         self._tasks: list[asyncio.Task[None]] = []
@@ -124,6 +126,12 @@ class TaskRunner:
             except Exception:  # pragma: no cover - 关闭失败不该阻塞停机
                 log.warning("checkpoint_close_failed")
             self._checkpoint_conn = None
+        if self._on_stop is not None:
+            try:
+                self._on_stop()
+            except Exception:  # pragma: no cover - 外部资源关闭失败不该阻塞停机
+                log.warning("runner_resource_close_failed")
+            self._on_stop = None
         log.info("runner_stopped")
 
     async def submit(self, task_id: str) -> None:
@@ -286,6 +294,11 @@ class TaskRunner:
             target = TaskStatus(outcome) if outcome in set(TaskStatus) else TaskStatus.FAILED
             if target == TaskStatus.FAILED:
                 task.error_code = "EXTRACT_EMPTY"
+                # 失败原因必须落到任务详情，不能只存在于一次性的 SSE 事件里
+                if error:
+                    task.blocked_reason = error
+                elif not task.blocked_reason:
+                    task.blocked_reason = "抽取失败：未得到任何有效字段"
             try:
                 transition(
                     session,
@@ -434,4 +447,5 @@ def build_runner(settings: Settings, database: Database) -> TaskRunner:
         database=database,
         settings=settings,
         graph_factory=graph_factory,
+        on_stop=client.close,
     )
