@@ -30,6 +30,23 @@ router = APIRouter(prefix="/tasks", tags=["events"])
 POLL_INTERVAL = 0.5
 HEARTBEAT_EVERY = 15.0
 TERMINAL = frozenset({TaskStatus.DONE.value, TaskStatus.BLOCKED.value, TaskStatus.FAILED.value})
+# SQLite INTEGER 是 64 位有符号整数；超过这个范围的游标无法绑定，必须拒绝/忽略，
+# 不能让 int() 的超长数字限制或 SQLite OverflowError 变成 500。
+MAX_EVENT_CURSOR = 2**63 - 1
+
+
+def _parse_last_event_id(raw: str | None) -> int | None:
+    """解析 EventSource 的 Last-Event-ID；格式非法或越界时忽略并回退 since。"""
+    if not raw:
+        return None
+    text = raw.strip()
+    # str.isdigit() 接受「²」等非 ASCII 数字字符，但 int() 会抛 ValueError
+    if not (text.isascii() and text.isdigit()):
+        return None
+    if len(text) > 19:
+        return None
+    value = int(text)
+    return value if value <= MAX_EVENT_CURSOR else None
 
 
 @router.get(
@@ -42,7 +59,12 @@ async def stream_events(
     task_id: str,
     request: Request,
     follow: bool = Query(True, description="false 则只回放已有事件后立即结束"),
-    since: int = Query(0, ge=0, description="从该 id 之后开始（Last-Event-ID 优先）"),
+    since: int = Query(
+        0,
+        ge=0,
+        le=MAX_EVENT_CURSOR,
+        description="从该 id 之后开始（Last-Event-ID 优先）",
+    ),
     last_event_id: str | None = Header(default=None, alias="Last-Event-ID"),
 ) -> StreamingResponse:
     database = get_database()
@@ -51,8 +73,9 @@ async def stream_events(
             raise NotFound("任务不存在", detail={"task_id": task_id})
 
     cursor = since
-    if last_event_id and last_event_id.isdigit():
-        cursor = int(last_event_id)
+    header_cursor = _parse_last_event_id(last_event_id)
+    if header_cursor is not None:
+        cursor = header_cursor
 
     return StreamingResponse(
         _iter_events(task_id, cursor, follow=follow, request=request),
@@ -85,6 +108,8 @@ async def _iter_events(
             task = session.get(Task, task_id)
             status = task.status if task else None
 
+        if events:
+            idle = 0.0
         for event in events:
             if event.id is not None:
                 cursor = event.id
