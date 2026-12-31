@@ -56,7 +56,7 @@ export function NewTaskForm({ disabled, onSubmit }: Props) {
       )}
 
       <button className="primary" disabled={disabled} onClick={() => onSubmit(form)}>
-        {disabled ? '处理中…' : '创建示例任务'}
+        {disabled ? '处理中…' : open ? '按以上参数创建' : '创建示例任务'}
       </button>
     </div>
   )

@@ -295,8 +295,30 @@ button.link {
 
 table.fields {
   width: 100%;
+  table-layout: fixed;
   border-collapse: collapse;
   font-size: 13px;
+}
+
+table.fields col.col-name {
+  width: 15%;
+}
+
+table.fields col.col-value {
+  width: 28%;
+}
+
+table.fields col.col-conf {
+  width: 9%;
+}
+
+table.fields td,
+table.fields th {
+  overflow-wrap: anywhere;
+}
+
+table.fields textarea {
+  min-height: 40px;
 }
 
 table.fields th,
@@ -412,4 +434,28 @@ table.fields th {
   color: var(--muted);
   font-size: 13px;
   padding: 12px 4px;
+}
+
+@media (max-width: 900px) {
+  .columns {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .list-panel {
+    max-height: none;
+  }
+
+  .topbar {
+    flex-direction: column;
+  }
+
+  .token-box {
+    width: 100%;
+  }
+
+  .token-box input {
+    width: auto;
+    flex: 1;
+    min-width: 0;
+  }
 }

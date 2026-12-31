@@ -56,11 +56,12 @@ export function TaskDetailPanel({ task, events, busy, onRun, onConfirm }: Props)
 
   function submitConfirm() {
     if (!task.confirm_token) return
+    const trimmed = (key: string) => (draft[key] ?? '').trim()
     const changes = task.fields
-      .filter((field) => (draft[field.field_key] ?? '') !== (field.value ?? ''))
+      .filter((field) => trimmed(field.field_key) !== (field.value ?? ''))
       .map((field) => ({
         field_key: field.field_key,
-        value: draft[field.field_key] ? draft[field.field_key] : null,
+        value: trimmed(field.field_key) || null,
       }))
     onConfirm(task.confirm_token, changes)
   }
@@ -78,9 +79,11 @@ export function TaskDetailPanel({ task, events, busy, onRun, onConfirm }: Props)
           <span className={`badge status-${task.status}`}>
             {STATUS_LABELS[task.status] ?? task.status}
           </span>
-          <button className="primary" disabled={busy || !runnable} onClick={onRun}>
-            {task.status === 'await_confirm' ? '重新抽取' : '开始抽取'}
-          </button>
+          {!terminal && (
+            <button className="primary" disabled={busy || !runnable} onClick={onRun}>
+              {task.status === 'await_confirm' ? '重新抽取' : '开始抽取'}
+            </button>
+          )}
         </div>
       </header>
 
@@ -94,10 +97,18 @@ export function TaskDetailPanel({ task, events, busy, onRun, onConfirm }: Props)
         <div className="section-head">
           <h3>字段</h3>
           <span className="muted">
-            待确认 {pending.length} / 共 {task.fields.length}
+            {terminal
+              ? `共 ${task.fields.length} 个字段`
+              : `待确认 ${pending.length} / 共 ${task.fields.length}`}
           </span>
         </div>
         <table className="fields">
+          <colgroup>
+            <col className="col-name" />
+            <col className="col-value" />
+            <col className="col-conf" />
+            <col />
+          </colgroup>
           <thead>
             <tr>
               <th>字段</th>

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { api, ApiError, getToken, setToken, subscribeEvents } from './api'
 import type { RunOutcome, Task, TaskDetail } from './types'
 import { STATUS_LABELS } from './types'
@@ -30,6 +30,8 @@ export default function App() {
   const [events, setEvents] = useState<EventLine[]>([])
   const [busy, setBusy] = useState(false)
   const [notice, setNotice] = useState<{ kind: 'info' | 'error'; text: string } | null>(null)
+  const selectedIdRef = useRef<string | null>(null)
+  selectedIdRef.current = selectedId
 
   const reload = useCallback(async () => {
     try {
@@ -43,7 +45,9 @@ export default function App() {
 
   const loadDetail = useCallback(async (taskId: string) => {
     try {
-      setDetail(await api.getTask(taskId))
+      const next = await api.getTask(taskId)
+      // 切换任务时旧请求可能后返回，只接受当前选中任务的详情
+      if (selectedIdRef.current === taskId) setDetail(next)
     } catch (error) {
       setNotice({ kind: 'error', text: describe(error) })
     }
@@ -58,6 +62,7 @@ export default function App() {
       setDetail(null)
       return
     }
+    setDetail((current) => (current?.id === selectedId ? current : null))
     void loadDetail(selectedId)
     setEvents([])
     const stop = subscribeEvents(
@@ -84,12 +89,8 @@ export default function App() {
       () => undefined,
     )
     return stop
-  }, [selectedId, loadDetail, reload])
-
-  const selectedTask = useMemo(
-    () => tasks.find((task) => task.id === selectedId) ?? null,
-    [tasks, selectedId],
-  )
+    // token 变化后要用新凭证重新订阅 SSE 并拉详情
+  }, [selectedId, loadDetail, reload, token])
 
   async function handleSaveToken() {
     setToken(token)
@@ -218,7 +219,7 @@ export default function App() {
         </aside>
 
         <section className="panel detail-panel">
-          {detail && selectedTask ? (
+          {detail && detail.id === selectedId ? (
             <TaskDetailPanel
               task={detail}
               events={events}
