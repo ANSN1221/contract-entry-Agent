@@ -19,8 +19,11 @@
 from __future__ import annotations
 
 import json
+import math
 import time
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from email.utils import parsedate_to_datetime
 from typing import Any
 
 import httpx
@@ -71,6 +74,12 @@ def parse_json_object(content: str) -> dict[str, Any]:
     模型偶尔会用 ```json 包一层，或在前后说两句废话，这里只做最小兜底：
     先直接解析，失败就剥掉代码围栏再试，最后退化为「取第一个 { 到最后一个 }」。
     """
+    if not isinstance(content, str):
+        raise LlmError(
+            "模型输出不是字符串",
+            retryable=True,
+            detail={"content_type": type(content).__name__},
+        )
     text = content.strip()
     try:
         value = json.loads(text)
@@ -81,7 +90,9 @@ def parse_json_object(content: str) -> dict[str, Any]:
 
     if text.startswith("```"):
         body = text.split("```")[1] if text.count("```") >= 2 else text
-        body = body.removeprefix("json").strip()
+        body = body.strip()
+        if body[:4].lower() == "json" and (len(body) == 4 or body[4].isspace()):
+            body = body[4:].strip()
         try:
             value = json.loads(body)
             if isinstance(value, dict):
@@ -99,6 +110,63 @@ def parse_json_object(content: str) -> dict[str, Any]:
             pass
 
     raise LlmError("模型输出不是合法 JSON", retryable=True, detail={"preview": text[:200]})
+
+
+def _extract_content(data: dict[str, Any]) -> str:
+    """从 OpenAI 兼容响应中取出字符串 content，结构异常统一转 LlmError。"""
+    choices = data.get("choices")
+    if not isinstance(choices, list) or not choices:
+        raise LlmError("模型返回结构异常：缺少 choices", detail=str(data)[:200])
+    first = choices[0]
+    message = first.get("message") if isinstance(first, dict) else None
+    if not isinstance(message, dict):
+        raise LlmError("模型返回结构异常：缺少 message", detail=str(data)[:200])
+    content = message.get("content")
+    if content is None:
+        return ""
+    if not isinstance(content, str):
+        raise LlmError(
+            "模型返回 content 不是字符串",
+            retryable=True,
+            detail={"content_type": type(content).__name__},
+        )
+    return content
+
+
+def _safe_token_count(value: Any) -> int:
+    """兼容字符串/浮点/缺失的 usage 字段；负数、布尔与非有限值按 0 计。"""
+    if value is None or isinstance(value, bool):
+        return 0
+    if isinstance(value, str):
+        try:
+            value = int(value.strip())
+        except ValueError:
+            return 0
+    if isinstance(value, float):
+        if not math.isfinite(value):
+            return 0
+        value = int(value)
+    if isinstance(value, int):
+        return max(value, 0)
+    return 0
+
+
+def _parse_retry_after(raw: str | None) -> float | None:
+    """解析 Retry-After：支持秒数或 HTTP-date，解析失败返回 None。"""
+    if not raw:
+        return None
+    text = raw.strip()
+    try:
+        return max(float(text), 0.0)
+    except ValueError:
+        pass
+    try:
+        moment = parsedate_to_datetime(text)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=UTC)
+    return max((moment - datetime.now(UTC)).total_seconds(), 0.0)
 
 
 class LlmClient:
@@ -186,18 +254,27 @@ class LlmClient:
                     detail=response.text[:200],
                 )
 
-            data = response.json()
             try:
-                content = data["choices"][0]["message"]["content"] or ""
-            except (KeyError, IndexError, TypeError) as exc:
-                raise LlmError("模型返回结构异常", detail=str(data)[:200]) from exc
-
-            usage = data.get("usage", {}) or {}
+                data = response.json()
+            except ValueError as exc:
+                raise LlmError(
+                    "模型返回不是合法 JSON 响应",
+                    status=response.status_code,
+                    retryable=True,
+                    detail=response.text[:200],
+                ) from exc
+            if not isinstance(data, dict):
+                raise LlmError("模型返回结构异常", detail=str(data)[:200])
+            content = _extract_content(data)
+            usage = data.get("usage")
+            if not isinstance(usage, dict):
+                usage = {}
+            model = data.get("model")
             result = ChatResult(
                 content=content,
-                model=data.get("model", self.settings.deepseek_model),
-                prompt_tokens=int(usage.get("prompt_tokens", 0)),
-                completion_tokens=int(usage.get("completion_tokens", 0)),
+                model=model if isinstance(model, str) and model else self.settings.deepseek_model,
+                prompt_tokens=_safe_token_count(usage.get("prompt_tokens")),
+                completion_tokens=_safe_token_count(usage.get("completion_tokens")),
                 attempts=attempt,
                 duration_ms=duration_ms,
                 raw=data,
@@ -219,11 +296,9 @@ class LlmClient:
             log.warning("llm_retry_exhausted", attempt=attempt, error=str(error))
             raise error
         delay = self.settings.llm_retry_base_delay * (2 ** (attempt - 1))
-        if error_code:
-            try:
-                delay = max(delay, float(error_code))
-            except ValueError:
-                pass
+        retry_after = _parse_retry_after(error_code)
+        if retry_after is not None:
+            delay = max(delay, retry_after)
         delay = min(delay, 8.0)
         log.warning("llm_retry", attempt=attempt, delay=round(delay, 2), error=str(error))
         time.sleep(delay)
