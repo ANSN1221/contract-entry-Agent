@@ -29,7 +29,12 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   const token = getToken()
   if (token) headers.set('Authorization', `Bearer ${token}`)
 
-  const resp = await fetch(path, { ...init, headers })
+  let resp: Response
+  try {
+    resp = await fetch(path, { ...init, headers })
+  } catch {
+    throw new ApiError('无法连接到后端服务，请确认服务已启动', 0, 'NETWORK_ERROR')
+  }
   if (!resp.ok) {
     let code: string | undefined
     let message = `HTTP ${resp.status}`
@@ -40,6 +45,9 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
     } catch {
       /* 非 JSON 错误体，保留状态码 */
     }
+    if (resp.status === 401) {
+      window.dispatchEvent(new CustomEvent('contract-auth-required'))
+    }
     throw new ApiError(message, resp.status, code)
   }
   if (resp.status === 204) return undefined as T
@@ -49,8 +57,8 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
 export const api = {
   listTasks(params: { offset?: number; limit?: number; status?: string } = {}) {
     const query = new URLSearchParams()
-    if (params.offset) query.set('offset', String(params.offset))
-    if (params.limit) query.set('limit', String(params.limit))
+    if (params.offset != null) query.set('offset', String(params.offset))
+    if (params.limit != null) query.set('limit', String(params.limit))
     if (params.status) query.set('status', params.status)
     const suffix = query.size ? `?${query.toString()}` : ''
     return request<TaskList>(`/api/v1/tasks${suffix}`)
@@ -79,37 +87,59 @@ export const api = {
   },
 }
 
+const EVENT_TYPES = [
+  'task.queued',
+  'task.running',
+  'retrieval.done',
+  'extraction.done',
+  'verification.done',
+  'extraction.retry',
+  'task.await_confirm',
+  'task.confirmed',
+  'task.done',
+  'task.failed',
+]
+
+export interface StreamEvent {
+  id: number
+  type: string
+  payload: Record<string, unknown>
+}
+
+export interface StreamHandlers {
+  onEvent: (event: StreamEvent) => void
+  onOpen?: () => void
+  onError?: () => void
+}
+
 /**
  * 订阅任务事件。EventSource 不能带请求头，所以 token 走查询串
- * （后端只对 /events 开了这个口子）。
+ * （后端只对 /events 开了这个口子）；断线重连由调用方带 since 游标重订阅。
  */
 export function subscribeEvents(
   taskId: string,
-  onEvent: (event: { id: number; type: string; payload: Record<string, unknown> }) => void,
-  onEnd?: () => void,
+  since: number,
+  handlers: StreamHandlers,
 ): () => void {
   const token = getToken()
-  const url = `/api/v1/tasks/${taskId}/events${token ? `?token=${encodeURIComponent(token)}` : ''}`
-  const source = new EventSource(url)
+  const query = new URLSearchParams()
+  if (token) query.set('token', token)
+  if (since > 0) query.set('since', String(since))
+  const suffix = query.size ? `?${query.toString()}` : ''
+  const source = new EventSource(`/api/v1/tasks/${taskId}/events${suffix}`)
 
-  const known = [
-    'task.queued',
-    'task.running',
-    'retrieval.done',
-    'extraction.done',
-    'verification.done',
-    'extraction.retry',
-    'task.await_confirm',
-    'task.confirmed',
-    'task.done',
-    'task.failed',
-  ]
-  for (const type of known) {
+  source.onopen = () => handlers.onOpen?.()
+
+  for (const type of EVENT_TYPES) {
     source.addEventListener(type, (raw) => {
       const message = raw as MessageEvent<string>
       try {
         const parsed = JSON.parse(message.data)
-        onEvent({ id: Number(message.lastEventId), type, payload: parsed.payload ?? {} })
+        handlers.onEvent({
+          id: Number(message.lastEventId),
+          type,
+          payload: parsed.payload ?? {},
+        })
       } catch {
         /* 坏帧忽略，不要因为一条事件把流打断 */
       }
@@ -117,7 +147,7 @@ export function subscribeEvents(
   }
   source.onerror = () => {
     source.close()
-    onEnd?.()
+    handlers.onError?.()
   }
   return () => source.close()
 }
