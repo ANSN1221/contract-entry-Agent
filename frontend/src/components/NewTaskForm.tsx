@@ -28,6 +28,7 @@ export function NewTaskForm({ open, disabled, onClose, onSubmit }: Props) {
 
   useEffect(() => {
     if (!open) return
+    setForm(SAMPLE_TASK)
     setError('')
   }, [open])
 
@@ -59,6 +60,7 @@ export function NewTaskForm({ open, disabled, onClose, onSubmit }: Props) {
     <Modal
       open={open}
       onClose={onClose}
+      dismissible={!disabled}
       icon={<FilePlus2 size={18} />}
       title="新建合同任务"
       subtitle="登记待处理的合同 PDF，随后交给 Agent 抽取、校验并等待人工确认。"
@@ -127,7 +129,7 @@ export function NewTaskForm({ open, disabled, onClose, onSubmit }: Props) {
         <footer className="modal-actions">
           <span className="modal-hint"><Sparkles size={12} /> 创建后可立即开始抽取</span>
           <div className="modal-actions-buttons">
-            <button type="button" className="btn btn-ghost" onClick={onClose}>
+            <button type="button" className="btn btn-ghost" disabled={disabled} onClick={onClose}>
               取消
             </button>
             <button type="submit" className="btn btn-primary" disabled={disabled}>

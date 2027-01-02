@@ -8,7 +8,6 @@ import {
   Command,
   FileText,
   FlaskConical,
-  Info,
   KeyRound,
   LoaderCircle,
   Menu,
@@ -17,8 +16,8 @@ import {
   RefreshCw,
   Search,
   Sun,
-  X,
 } from 'lucide-react'
+import { Toaster, toast } from 'sonner'
 import { api, ApiError, getToken, setToken as persistToken, subscribeEvents } from './api'
 import type { RunOutcome, Task, TaskDetail, TaskStatus } from './types'
 import { STATUS_LABELS } from './types'
@@ -31,10 +30,10 @@ import { Sidebar, type StatusFilter } from './components/Sidebar'
 import { TaskDetailPanel } from './components/TaskDetailPanel'
 import { TokenDialog } from './components/TokenDialog'
 import { Welcome } from './components/Welcome'
-import { shortId } from './utils'
+import { formatClock, shortId } from './utils'
 
 type Theme = 'dark' | 'light'
-type Notice = { kind: 'info' | 'error' | 'success'; text: string }
+type NoticeKind = 'info' | 'error' | 'success'
 
 const TERMINAL_STATUSES = ['done', 'failed', 'blocked']
 const TERMINAL_EVENTS = ['task.done', 'task.failed', 'task.confirmed']
@@ -56,9 +55,8 @@ export default function App() {
   const [busy, setBusy] = useState(false)
   const [loading, setLoading] = useState(true)
   const [refreshing, setRefreshing] = useState(false)
-  const [notice, setNotice] = useState<Notice | null>(null)
   const [theme, setTheme] = useState<Theme>(() =>
-    document.documentElement.dataset.theme === 'light' ? 'light' : 'dark',
+    document.documentElement.dataset.theme === 'dark' ? 'dark' : 'light',
   )
   const [sidebarCollapsed, setSidebarCollapsed] = useState(
     () => localStorage.getItem('contract-agent-sidebar') === 'collapsed',
@@ -70,9 +68,17 @@ export default function App() {
   const [streamEpoch, setStreamEpoch] = useState(0)
   const [connection, setConnection] = useState<StreamStatus>('offline')
   const authPrompted = useRef(false)
+  const selectedIdRef = useRef<string | null>(selectedId)
 
-  const notify = useCallback((kind: Notice['kind'], text: string) => {
-    setNotice({ kind, text })
+  const notify = useCallback((kind: NoticeKind, text: string) => {
+    if (kind === 'error') toast.error(text)
+    else if (kind === 'success') toast.success(text)
+    else toast.info(text)
+  }, [])
+
+  const selectTask = useCallback((id: string | null) => {
+    selectedIdRef.current = id
+    setSelectedId(id)
   }, [])
 
   useEffect(() => {
@@ -85,15 +91,6 @@ export default function App() {
   useEffect(() => {
     localStorage.setItem('contract-agent-sidebar', sidebarCollapsed ? 'collapsed' : 'expanded')
   }, [sidebarCollapsed])
-
-  useEffect(() => {
-    if (!notice) return
-    const timer = window.setTimeout(
-      () => setNotice(null),
-      notice.kind === 'error' ? 8000 : 4500,
-    )
-    return () => window.clearTimeout(timer)
-  }, [notice])
 
   useEffect(() => {
     const onAuthRequired = () => {
@@ -111,9 +108,18 @@ export default function App() {
       if (silent) setRefreshing(true)
       else setLoading(true)
       try {
-        const list = await api.listTasks({ limit: 100 })
-        setTasks(list.items)
-        setTotalCount(list.total)
+        const all: Task[] = []
+        const pageSize = 100
+        let total = 0
+        // 后端单页上限 100；逐页拉全，避免侧栏计数/筛选只覆盖最近 100 个任务
+        for (let page = 0; page < 50; page += 1) {
+          const list = await api.listTasks({ offset: page * pageSize, limit: pageSize })
+          total = list.total
+          all.push(...list.items)
+          if (list.items.length < pageSize || all.length >= total) break
+        }
+        setTasks(all)
+        setTotalCount(total)
       } catch (error) {
         notify('error', describe(error))
       } finally {
@@ -142,21 +148,21 @@ export default function App() {
   // 筛选条件变化后，保证选中的任务仍在可见列表中
   useEffect(() => {
     if (filteredTasks.length === 0) {
-      setSelectedId(null)
+      selectTask(null)
       return
     }
-    setSelectedId((current) =>
-      current && filteredTasks.some((task) => task.id === current)
-        ? current
-        : filteredTasks[0].id,
-    )
-  }, [filteredTasks])
+    const current = selectedIdRef.current
+    if (!current || !filteredTasks.some((task) => task.id === current)) {
+      selectTask(filteredTasks[0].id)
+    }
+  }, [filteredTasks, selectTask])
 
   const refreshDetail = useCallback(
     async (taskId: string) => {
       try {
         const fresh = await api.getTask(taskId)
-        setDetail((current) => (current && current.id !== fresh.id ? current : fresh))
+        // 请求返回时用户可能已切到别的任务，别把旧任务详情写进当前视图
+        setDetail((current) => (selectedIdRef.current === taskId ? fresh : current))
         return fresh
       } catch (error) {
         notify('error', describe(error))
@@ -190,7 +196,7 @@ export default function App() {
       void api
         .getTask(selectedId)
         .then((fresh) => {
-          if (disposed) return
+          if (disposed || selectedIdRef.current !== selectedId) return
           setDetail(fresh)
           if (TERMINAL_STATUSES.includes(fresh.status)) {
             terminal = true
@@ -219,7 +225,7 @@ export default function App() {
           if (disposed) return
           if (Number.isFinite(event.id) && event.id > lastEventId) lastEventId = event.id
           if (TERMINAL_EVENTS.includes(event.type)) terminal = true
-          const at = new Date().toLocaleTimeString('zh-CN', { hour12: false })
+          const at = formatClock(new Date().toISOString())
           setEvents((prev) =>
             prev.some((item) => item.id === event.id) ? prev : [...prev, { ...event, at }],
           )
@@ -246,7 +252,7 @@ export default function App() {
     void api
       .getTask(selectedId)
       .then((fresh) => {
-        if (disposed) return
+        if (disposed || selectedIdRef.current !== selectedId) return
         setDetail(fresh)
         terminal = TERMINAL_STATUSES.includes(fresh.status)
         setConnection('connecting')
@@ -278,9 +284,12 @@ export default function App() {
     setStreamEpoch((epoch) => epoch + 1)
   }, [loadTasks])
 
-  const handleSelectTask = useCallback((id: string) => {
-    setSelectedId(id)
-  }, [])
+  const handleSelectTask = useCallback(
+    (id: string) => {
+      selectTask(id)
+    },
+    [selectTask],
+  )
 
   const handleSaveToken = useCallback(
     (value: string) => {
@@ -305,7 +314,7 @@ export default function App() {
       const created = (await api.createTask(payload)) as Task
       await loadTasks(true)
       setStatusFilter('')
-      setSelectedId(created.id)
+      selectTask(created.id)
       notify('success', '任务已创建，点右上角「开始抽取」运行 Agent')
       return true
     } catch (error) {
@@ -441,13 +450,13 @@ export default function App() {
       icon: <FileText size={15} />,
       run: () => {
         setStatusFilter('')
-        setSelectedId(task.id)
+        selectTask(task.id)
       },
     }))
     return [...actions, ...filterCommands, ...taskCommands]
     // handleCreate/toggleTheme 每次渲染重建即可，不需要列进依赖而引入闭包陈旧
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [theme, counts, totalCount, tasks, handleRefresh])
+  }, [theme, counts, totalCount, tasks, handleRefresh, selectTask])
 
   return (
     <div className={`app-shell ${sidebarCollapsed ? 'sidebar-is-collapsed' : ''}`}>
@@ -585,22 +594,6 @@ export default function App() {
         </main>
       </div>
 
-      {notice && (
-        <div className={`toast toast-${notice.kind}`} role="status">
-          {notice.kind === 'error' ? (
-            <AlertCircle size={16} />
-          ) : notice.kind === 'success' ? (
-            <CheckCircle2 size={16} />
-          ) : (
-            <Info size={16} />
-          )}
-          <span>{notice.text}</span>
-          <button className="toast-close" aria-label="关闭提示" onClick={() => setNotice(null)}>
-            <X size={13} />
-          </button>
-        </div>
-      )}
-
       <NewTaskForm
         open={newTaskOpen}
         disabled={busy}
@@ -618,6 +611,7 @@ export default function App() {
         onClose={() => setPaletteOpen(false)}
         commands={commands}
       />
+      <Toaster theme={theme} position="bottom-right" closeButton richColors={false} />
     </div>
   )
 }

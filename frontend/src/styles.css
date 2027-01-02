@@ -1,6 +1,6 @@
 /* ==========================================================================
    Contract Entry · Codex-inspired Agent Workspace
-   Dark-first neutral palette, mono metadata, dense inspector layout.
+   Light-first neutral palette (dark selectable), mono metadata, dense inspector layout.
    ========================================================================== */
 
 :root,
@@ -2936,64 +2936,129 @@ kbd {
   gap: 4px;
 }
 
-/* Toast */
+/* --------------------------------------------------------------------------
+   Radix Dialog / cmdk / Sonner integration
+   -------------------------------------------------------------------------- */
 
-.toast {
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+.modal-panel {
   position: fixed;
-  right: 18px;
-  bottom: 18px;
-  z-index: 200;
+  left: 50%;
+  top: 50%;
+  z-index: 101;
+  transform: translate(-50%, -50%);
+  animation: popInCentered 0.16s ease-out;
+}
+
+.palette-backdrop {
+  align-items: initial;
+  padding-top: 0;
+}
+
+.command-palette {
+  position: fixed;
+  left: 50%;
+  top: 11vh;
+  z-index: 101;
+  transform: translateX(-50%);
+  max-height: min(560px, 78vh);
+  animation: popInCenteredX 0.14s ease-out;
+}
+
+.command-palette > [cmdk-root] {
   display: flex;
-  align-items: flex-start;
-  gap: 9px;
-  max-width: min(440px, calc(100vw - 32px));
-  padding: 11px 12px;
-  border: 1px solid var(--border-strong);
-  border-radius: 9px;
-  background: var(--surface-raised);
-  box-shadow: var(--shadow-pop);
-  color: var(--text-secondary);
-  font-size: 11.5px;
-  line-height: 1.55;
-  animation: toastIn 0.2s ease-out;
-}
-
-.toast > svg {
-  flex: none;
-  margin-top: 1px;
-}
-
-.toast > span {
   flex: 1;
+  flex-direction: column;
+  min-height: 0;
+  overflow: hidden;
 }
 
-.toast-success > svg {
-  color: var(--ok);
+.palette-group {
+  padding: 0;
+  color: inherit;
+  font-family: inherit;
+  font-size: inherit;
+  letter-spacing: normal;
+  text-transform: none;
 }
 
-.toast-error {
-  border-color: rgba(248, 81, 73, 0.35);
+.palette-group [cmdk-group-heading] {
+  padding: 9px 8px 5px;
+  color: var(--faint);
+  font-family: var(--mono);
+  font-size: 8.5px;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
 }
 
-.toast-error > svg {
-  color: var(--danger);
+.palette-group [cmdk-group-items] {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
 }
 
-.toast-info > svg {
+.palette-item[data-selected='true'] {
+  background: var(--active-fill);
+  color: var(--text);
+}
+
+.palette-item[data-selected='true'] .palette-item-icon {
   color: var(--accent);
 }
 
-.toast-close {
-  display: inline-flex;
-  padding: 1px;
-  border: none;
-  background: transparent;
-  color: var(--faint);
-  cursor: pointer;
+.palette-item:not([data-selected='true']) .palette-enter {
+  opacity: 0;
 }
 
-.toast-close:hover {
-  color: var(--text);
+.palette-item[data-disabled='true'] {
+  opacity: 0.4;
+}
+
+/* Sonner toast uses its own portal; align it with the workspace palette. */
+[data-sonner-toaster] {
+  font-family: var(--sans) !important;
+  --normal-bg: var(--surface-raised);
+  --normal-border: var(--border-strong);
+  --normal-text: var(--text-secondary);
+  --success-bg: var(--surface-raised);
+  --success-border: var(--border-strong);
+  --success-text: var(--text-secondary);
+  --error-bg: var(--surface-raised);
+  --error-border: rgba(248, 81, 73, 0.45);
+  --error-text: var(--text-secondary);
+  --info-bg: var(--surface-raised);
+  --info-border: var(--border-strong);
+  --info-text: var(--text-secondary);
+}
+
+[data-sonner-toast] {
+  border-radius: 9px !important;
+  box-shadow: var(--shadow-pop) !important;
+  font-size: 11.5px !important;
+  line-height: 1.55 !important;
+}
+
+[data-sonner-toast][data-type='success'] [data-icon] {
+  color: var(--ok);
+}
+
+[data-sonner-toast][data-type='error'] [data-icon] {
+  color: var(--danger);
+}
+
+[data-sonner-toast][data-type='info'] [data-icon] {
+  color: var(--accent);
 }
 
 /* --------------------------------------------------------------------------
@@ -3053,6 +3118,28 @@ kbd {
   to {
     opacity: 1;
     transform: none;
+  }
+}
+
+@keyframes popInCentered {
+  from {
+    opacity: 0;
+    transform: translate(-50%, calc(-50% + 8px)) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translate(-50%, -50%);
+  }
+}
+
+@keyframes popInCenteredX {
+  from {
+    opacity: 0;
+    transform: translate(-50%, 8px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translate(-50%, 0);
   }
 }
 

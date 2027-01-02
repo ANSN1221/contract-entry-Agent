@@ -1,13 +1,22 @@
 <!doctype html>
-<html lang="zh-CN" data-theme="dark">
+<html lang="zh-CN" data-theme="light">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <meta name="color-scheme" content="dark light" />
-    <meta name="theme-color" content="#111111" />
+    <meta name="color-scheme" content="light dark" />
+    <meta name="theme-color" content="#ffffff" />
+    <script>
+      // 在首屏绘制前恢复用户上次选择的主题；新用户默认亮色，避免闪黑
+      try {
+        var saved = localStorage.getItem('contract-agent-theme')
+        if (saved === 'light' || saved === 'dark') {
+          document.documentElement.dataset.theme = saved
+        }
+      } catch (e) {}
+    </script>
     <link
       rel="icon"
-      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%23181818'/%3E%3Cpath d='M10 11.5h12M10 16h8M10 20.5h5' stroke='%23f2f2f2' stroke-width='2' stroke-linecap='round'/%3E%3Ccircle cx='23.5' cy='22.5' r='3' fill='%233fb950'/%3E%3C/svg%3E"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%23ffffff' stroke='%23d4d4d8'/%3E%3Cpath d='M10 11.5h12M10 16h8M10 20.5h5' stroke='%2318181b' stroke-width='2' stroke-linecap='round'/%3E%3Ccircle cx='23.5' cy='22.5' r='3' fill='%231f7a3d'/%3E%3C/svg%3E"
     />
     <meta name="description" content="合同录入执行 Agent — 合同抽取、证据校验与人工确认工作台" />
     <title>Contract Entry · Agent Workspace</title>
