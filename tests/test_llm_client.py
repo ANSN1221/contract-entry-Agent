@@ -94,5 +94,71 @@ def test_non_finite_usage_is_zero():
 
 def test_parse_json_object_handles_uppercase_json_fence_and_bad_content():
     assert parse_json_object('```JSON\n{"a": 1}\n```') == {"a": 1}
+    # json-repair 兜底：模型常见的尾逗号/单引号输出也能修回对象
+    assert parse_json_object("{'a': 1,}") == {"a": 1}
+    with pytest.raises(LlmError):
+        parse_json_object("plain text without an object")
     with pytest.raises(LlmError):
         parse_json_object(None)  # type: ignore[arg-type]
+
+
+def _sequence_client(responses, max_retries=3):
+    calls = []
+    settings = Settings(
+        _env_file=None,
+        env="test",
+        deepseek_api_key="sk-test",
+        deepseek_base_url="http://llm.test",
+        llm_max_retries=max_retries,
+        llm_retry_base_delay=0,
+    )
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(request)
+        item = responses[min(len(calls) - 1, len(responses) - 1)]
+        if isinstance(item, Exception):
+            raise item
+        return item
+
+    return LlmClient(settings, transport=httpx.MockTransport(handler)), calls
+
+
+def test_retryable_status_retried_and_attempts_counted():
+    ok = httpx.Response(
+        200,
+        json={"choices": [{"message": {"content": "ok"}}], "usage": {"prompt_tokens": 3}},
+    )
+    client, calls = _sequence_client(
+        [httpx.Response(503, text="busy", headers={"Retry-After": "0"}), ok]
+    )
+    with client:
+        result = client.chat([{"role": "user", "content": "hi"}])
+    assert len(calls) == 2
+    assert result.attempts == 2
+    assert result.content == "ok"
+    assert result.prompt_tokens == 3
+
+
+def test_http_error_retried():
+    request = httpx.Request("POST", "http://llm.test/chat/completions")
+    ok = httpx.Response(200, json={"choices": [{"message": {"content": "ok"}}]})
+    client, calls = _sequence_client([httpx.ConnectError("boom", request=request), ok])
+    with client:
+        result = client.chat([{"role": "user", "content": "hi"}])
+    assert len(calls) == 2
+    assert result.attempts == 2
+
+
+def test_non_retryable_and_exhausted_paths():
+    client, calls = _sequence_client([httpx.Response(401, text="bad key")])
+    with client, pytest.raises(LlmError) as exc:
+        client.chat([{"role": "user", "content": "hi"}])
+    assert len(calls) == 1
+    assert exc.value.retryable is False
+    assert exc.value.status == 401
+
+    client, calls = _sequence_client([httpx.Response(503, text="busy")], max_retries=2)
+    with client, pytest.raises(LlmError) as exc:
+        client.chat([{"role": "user", "content": "hi"}])
+    assert len(calls) == 2
+    assert exc.value.retryable is True
