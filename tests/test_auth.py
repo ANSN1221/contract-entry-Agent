@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import jwt
 import pytest
 
 from app.auth import (
@@ -31,6 +32,15 @@ def test_issue_and_verify_roundtrip() -> None:
     assert principal.subject == "alice"
     assert principal.via == "signed"
     assert principal.expires_at == 1_700_000_600
+
+
+def test_issued_token_is_standard_jwt_hs256() -> None:
+    token = issue_token("alice", secret=SECRET, ttl_seconds=600, now=1_700_000_000)
+    assert jwt.get_unverified_header(token)["alg"] == "HS256"
+    claims = jwt.decode(token, SECRET, algorithms=["HS256"], options={"verify_exp": False})
+    assert claims["sub"] == "alice"
+    assert claims["iat"] == 1_700_000_000
+    assert claims["exp"] == 1_700_000_600
 
 
 def test_expired_token_rejected() -> None:
