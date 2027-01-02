@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import jwt
 import pytest
 
 from app.auth import (
@@ -31,6 +32,15 @@ def test_issue_and_verify_roundtrip() -> None:
     assert principal.subject == "alice"
     assert principal.via == "signed"
     assert principal.expires_at == 1_700_000_600
+
+
+def test_issued_token_is_standard_jwt_hs256() -> None:
+    token = issue_token("alice", secret=SECRET, ttl_seconds=600, now=1_700_000_000)
+    assert jwt.get_unverified_header(token)["alg"] == "HS256"
+    claims = jwt.decode(token, SECRET, algorithms=["HS256"], options={"verify_exp": False})
+    assert claims["sub"] == "alice"
+    assert claims["iat"] == 1_700_000_000
+    assert claims["exp"] == 1_700_000_600
 
 
 def test_expired_token_rejected() -> None:
@@ -159,3 +169,22 @@ def test_openapi_declares_bearer_scheme() -> None:
         schema = client.get("/openapi.json").json()
         schemes = schema["components"]["securitySchemes"]
         assert any(item.get("scheme") == "bearer" for item in schemes.values())
+
+
+def test_non_ascii_token_rejected_as_unauthorized() -> None:
+    """畸形 token 不能把 500 抛给客户端；统一按 401 处理。"""
+    for bad in ("v1.é.sig", "v1.YQ.é", "v1.中文.sig", "v1.@@@.sig"):
+        with pytest.raises(Unauthorized):
+            verify_token(bad, secret=SECRET)
+
+
+def test_non_ascii_token_returns_401_over_http() -> None:
+    # 真实攻击者发送的是原始 latin-1 字节头；httpx 对 str 头会先做 ASCII 编码拦截，
+    # 所以这里用 bytes 头模拟线上能到达服务的畸形凭证。
+    with make_client(env="dev", api_token_secret=SECRET) as client:
+        resp = client.get(
+            "/api/v1/tasks",
+            headers=[(b"Authorization", b"Bearer v1.\xe9.sig")],
+        )
+        assert resp.status_code == 401
+        assert resp.json()["error"]["code"] == "UNAUTHORIZED"

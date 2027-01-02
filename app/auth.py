@@ -1,16 +1,7 @@
-"""鉴权：自签短期 token + 静态 token 兜底。
+"""鉴权：PyJWT 签发短期 token + 静态 token 兜底。
 
-为什么不用 JWT 库：这个项目只需要「签发 → 校验 → 过期」三件事，
-HS256 三行代码就能覆盖，引一个库反而要多解释一轮算法白名单、时钟偏移、
-密钥轮换那些用不上的配置。
-
-token 形状（点分三段，便于日志里肉眼辨认）::
-
-    v1.<base64url(payload)>.<base64url(hmac_sha256)>
-
-payload = {"sub": 主体, "iat": 签发时间, "exp": 过期时间}（unix 秒）。
-
-三档策略，按配置自动升降：
+签名与声明校验交给 PyJWT（固定 HS256 白名单，不信任 token 头里的 alg），
+这里只负责三档策略和把校验失败统一成 401：
 
 | 配置 | 行为 |
 | --- | --- |
@@ -18,18 +9,17 @@ payload = {"sub": 主体, "iat": 签发时间, "exp": 过期时间}（unix 秒�
 | 只配了 `API_TOKEN` | 只认这个长期 token，适合开发/内网 |
 | 都没配 + dev/test | 放行，并在启动日志里 warning |
 | 都没配 + prod | 全部拒绝（fail closed），绝不裸奔 |
-"""
 
+token 为标准 JWT，payload 固定包含 `sub` / `iat` / `exp`（unix 秒）。
+"""
 from __future__ import annotations
 
-import base64
-import hashlib
 import hmac
-import json
 import time
 from dataclasses import dataclass
-from typing import Annotated
+from typing import Annotated, Any
 
+import jwt
 from fastapi import Depends, Request
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
@@ -43,22 +33,8 @@ log = get_logger("app.auth")
 #: 真正的解析仍走 authenticate()，以便兼容 X-API-Key。
 bearer_scheme = HTTPBearer(auto_error=False, description="Bearer <token>")
 
-TOKEN_PREFIX = "v1"
+JWT_ALGORITHM = "HS256"
 SECRET_MIN_LENGTH = 16
-
-
-def _b64encode(raw: bytes) -> str:
-    return base64.urlsafe_b64encode(raw).rstrip(b"=").decode("ascii")
-
-
-def _b64decode(text: str) -> bytes:
-    padding = "=" * (-len(text) % 4)
-    return base64.urlsafe_b64decode(text + padding)
-
-
-def _sign(body: str, secret: str) -> str:
-    digest = hmac.new(secret.encode("utf-8"), body.encode("ascii"), hashlib.sha256).digest()
-    return _b64encode(digest)
 
 
 @dataclass(frozen=True, slots=True)
@@ -89,31 +65,43 @@ def issue_token(
 
     issued_at = int(time.time()) if now is None else int(now)
     payload = {"sub": subject, "iat": issued_at, "exp": issued_at + int(ttl_seconds)}
-    body = _b64encode(json.dumps(payload, separators=(",", ":"), sort_keys=True).encode("utf-8"))
-    return f"{TOKEN_PREFIX}.{body}.{_sign(body, secret)}"
+    return jwt.encode(payload, secret, algorithm=JWT_ALGORITHM)
 
 
 def verify_token(token: str, *, secret: str, now: int | None = None) -> Principal:
-    """校验签名与有效期。任何一步不对都只回 401，不告诉对方错在哪一步。"""
-    parts = token.split(".")
-    if len(parts) != 3 or parts[0] != TOKEN_PREFIX:
+    """用 PyJWT 校验签名与声明；任何一步不对都只回 401，不告诉对方错在哪一步。"""
+    if not isinstance(token, str) or not token or len(token) > 4096:
         raise Unauthorized("凭证格式不正确")
 
-    _, body, signature = parts
-    if not hmac.compare_digest(signature, _sign(body, secret)):
-        raise Unauthorized("凭证签名校验失败")
-
     try:
-        payload = json.loads(_b64decode(body))
-        subject = str(payload["sub"])
-        expires_at = int(payload["exp"])
-    except (ValueError, KeyError, TypeError) as exc:
-        raise Unauthorized("凭证内容无法解析") from exc
+        payload: dict[str, Any] = jwt.decode(
+            token,
+            secret,
+            algorithms=[JWT_ALGORITHM],
+            options={
+                # 过期由下面按注入的 now 判定，测试才能稳定控制时钟
+                "verify_exp": False,
+                "verify_iat": False,
+                "verify_nbf": False,
+                "require": ["sub", "iat", "exp"],
+            },
+        )
+    except jwt.InvalidTokenError as exc:
+        raise Unauthorized("凭证格式不正确") from exc
 
+    subject = payload.get("sub")
+    expires_raw = payload.get("exp")
+    if (
+        not isinstance(subject, str)
+        or not subject.strip()
+        or isinstance(expires_raw, bool)
+        or not isinstance(expires_raw, (int, float))
+    ):
+        raise Unauthorized("凭证内容无法解析")
+    expires_at = int(expires_raw)
     current = int(time.time()) if now is None else int(now)
     if expires_at <= current:
         raise Unauthorized("凭证已过期", detail={"expired_at": expires_at})
-
     return Principal(subject=subject, expires_at=expires_at, via="signed")
 
 
