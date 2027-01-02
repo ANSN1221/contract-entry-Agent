@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
+import structlog
 from fastapi import APIRouter, Request
-from fastapi.responses import PlainTextResponse
+from fastapi.responses import JSONResponse, PlainTextResponse
+from sqlalchemy import text
 
 from app.observability import collect, prometheus_text
 from app.store import get_database
 
 router = APIRouter(tags=["system"])
+log = structlog.get_logger("app.health")
 
 
 @router.get("/healthz", summary="存活探针")
@@ -23,10 +26,21 @@ async def healthz(request: Request) -> dict[str, object]:
 
 
 @router.get("/readyz", summary="就绪探针")
-async def readyz(request: Request) -> dict[str, object]:
-    """就绪 = 依赖可用。D2 接入数据库后这里补 DB 连通性检查。"""
+async def readyz(request: Request) -> JSONResponse:
+    """就绪 = 进程存活且数据库可连通；数据库不可用时返回 503，调度器应停止分发流量。"""
     settings = request.app.state.settings
-    return {"status": "ready", "checks": {"db": "not_configured", "env": settings.env}}
+    try:
+        with get_database().session() as session:
+            session.exec(text("SELECT 1"))
+    except Exception as exc:
+        log.warning("readyz_db_failed", error_type=type(exc).__name__)
+        return JSONResponse(
+            status_code=503,
+            content={"status": "not_ready", "checks": {"db": "error", "env": settings.env}},
+        )
+    return JSONResponse(
+        content={"status": "ready", "checks": {"db": "ok", "env": settings.env}}
+    )
 
 
 @router.get(
