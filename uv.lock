@@ -579,6 +579,7 @@ dependencies = [
     { name = "alembic" },
     { name = "fastapi" },
     { name = "httpx" },
+    { name = "langgraph" },
     { name = "langgraph-checkpoint-sqlite" },
     { name = "pydantic" },
     { name = "pydantic-settings" },
@@ -605,6 +606,7 @@ requires-dist = [
     { name = "contract-qa-agent", marker = "extra == 'rag'", editable = "../Contract-qa-RAG" },
     { name = "fastapi", specifier = ">=0.115.0" },
     { name = "httpx", specifier = ">=0.27.0" },
+    { name = "langgraph", specifier = ">=1.0,<2" },
     { name = "langgraph-checkpoint-sqlite", specifier = ">=2" },
     { name = "pydantic", specifier = ">=2.9.0" },
     { name = "pydantic-settings", specifier = ">=2.6.0" },
@@ -649,7 +651,7 @@ requires-dist = [
 [package.metadata.requires-dev]
 dev = [
     { name = "langchain-text-splitters", specifier = ">=0.3,<2" },
-    { name = "pytest", specifier = ">=8,<9" },
+    { name = "pytest", specifier = ">=9,<10" },
     { name = "ruff", specifier = ">=0.8,<1" },
 ]
 
