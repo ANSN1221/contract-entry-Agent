@@ -7,13 +7,16 @@
 from __future__ import annotations
 
 import hashlib
+import math
 import time
 import uuid
-from collections import defaultdict, deque
 
 import structlog
 from fastapi import Request
 from fastapi.responses import JSONResponse
+from limits import RateLimitItemPerMinute
+from limits.storage import MemoryStorage
+from limits.strategies import MovingWindowRateLimiter
 from starlette.middleware.base import BaseHTTPMiddleware, RequestResponseEndpoint
 from starlette.responses import Response
 
@@ -68,57 +71,44 @@ class RequestContextMiddleware(BaseHTTPMiddleware):
 
 
 class RateLimitMiddleware(BaseHTTPMiddleware):
-    """单机滑动窗口限流。
+    """单机滑动窗口限流，窗口与过期清理交给 `limits`。
 
-    计划书明确不做分布式队列，多实例上线时这一层要换成 Redis 计数，
-    但接口形状保持不变（超限返回统一错误体 + Retry-After）。
+    计划书明确不做分布式队列；多实例上线时把 ``MemoryStorage`` 换成
+    RedisStorage 即可，接口形状不变（统一错误体 + Retry-After + 不泄露凭证）。
     """
 
     def __init__(self, app, settings: Settings) -> None:  # noqa: ANN001
         super().__init__(app)
         self.settings = settings
-        self._hits: dict[str, deque[float]] = defaultdict(deque)
-        self._last_cleanup = time.monotonic()
+        self._storage = MemoryStorage()
+        self._limiter = MovingWindowRateLimiter(self._storage)
 
     def _key(self, request: Request) -> str:
         # 有凭证按凭证算，否则按来源 IP；避免同一 NAT 下互相拖累。
         # 只存凭证的摘要，绝不把原始 token（哪怕是后缀）写进限流键和日志。
-        token = request.headers.get("Authorization", "") or request.headers.get("X-API-Key", "")
+        authorization = request.headers.get("Authorization", "").strip()
+        api_key = request.headers.get("X-API-Key", "").strip()
+        token = ""
+        if authorization:
+            scheme, _, value = authorization.partition(" ")
+            token = value.strip() if scheme.lower() == "bearer" and value.strip() else authorization
+        elif api_key:
+            token = api_key
         if token:
             digest = hashlib.sha256(token.encode("utf-8")).hexdigest()[:16]
             return f"token:{digest}"
         return f"ip:{request.client.host if request.client else 'unknown'}"
-
-    def _cleanup(self, now: float) -> None:
-        """定期清掉已经过窗的键，避免大量一次性 IP/token 把字典越撑越大。"""
-        if now - self._last_cleanup < 60.0:
-            return
-        stale = [
-            key for key, window in self._hits.items() if not window or now - window[-1] >= 60.0
-        ]
-        for key in stale:
-            del self._hits[key]
-        self._last_cleanup = now
-
-    def _over_limit(self, key: str, now: float, limit: int) -> bool:
-        window = self._hits[key]
-        while window and now - window[0] >= 60.0:
-            window.popleft()
-        if len(window) >= limit:
-            return True
-        window.append(now)
-        return False
 
     async def dispatch(self, request: Request, call_next: RequestResponseEndpoint) -> Response:
         if not self.settings.rate_limit_enabled:
             return await call_next(request)
 
         limit = self.settings.rate_limit_per_minute
-        now = time.monotonic()
-        self._cleanup(now)
+        item = RateLimitItemPerMinute(limit)
         key = self._key(request)
-        if self._over_limit(key, now, limit):
-            retry_after = max(1, int(60 - (now - self._hits[key][0])))
+        if not self._limiter.hit(item, key):
+            stats = self._limiter.get_window_stats(item, key)
+            retry_after = max(1, math.ceil(stats.reset_time - time.time()))
             log.warning("rate_limited", key=key, limit=limit)
             exc = RateLimited(detail={"limit_per_minute": limit, "retry_after": retry_after})
             return JSONResponse(

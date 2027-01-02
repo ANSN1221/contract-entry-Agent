@@ -1,8 +1,6 @@
-"""限流中间件加固测试：凭证不进限流键/日志，过期窗口会被清理。"""
+"""限流中间件加固测试：凭证不进限流键/日志，滑动窗口由 limits 维护。"""
 
 from __future__ import annotations
-
-import time
 
 from starlette.requests import Request
 
@@ -59,22 +57,6 @@ def test_rate_limit_key_falls_back_to_client_ip() -> None:
     assert key == "ip:203.0.113.9"
 
 
-def test_cleanup_drops_expired_and_empty_windows() -> None:
-    middleware = _middleware()
-    now = time.monotonic()
-    middleware._hits["old"].append(now - 120.0)
-    middleware._hits["fresh"].append(now - 5.0)
-    _ = middleware._hits["empty"]  # defaultdict 访问后产生的空窗口
-    middleware._last_cleanup = now - 61.0
-
-    middleware._cleanup(now)
-
-    assert "old" not in middleware._hits
-    assert "empty" not in middleware._hits
-    assert "fresh" in middleware._hits
-    assert middleware._last_cleanup == now
-
-
 def test_rate_limit_by_token_returns_429_without_leaking_token_to_client() -> None:
     headers = {"Authorization": "Bearer super-secret-token-123456"}
     with make_client(env="dev", rate_limit_per_minute=1) as client:
@@ -82,4 +64,19 @@ def test_rate_limit_by_token_returns_429_without_leaking_token_to_client() -> No
         resp = client.get("/healthz", headers=headers)
         assert resp.status_code == 429
         assert "super-secret-token-123456" not in resp.text
-        assert resp.headers["Retry-After"] >= "1"
+        assert resp.headers["Retry-After"].isdigit()
+        assert int(resp.headers["Retry-After"]) >= 1
+        assert resp.json()["error"]["code"] == "TOO_MANY_REQUESTS"
+
+
+def test_rate_limit_isolates_tokens_and_ips() -> None:
+    with make_client(env="dev", rate_limit_per_minute=1) as client:
+        first = {"Authorization": "Bearer token-one"}
+        second = {"Authorization": "Bearer token-two"}
+        assert client.get("/healthz", headers=first).status_code == 200
+        assert client.get("/healthz", headers=first).status_code == 429
+        # 另一个凭证不受牵连
+        assert client.get("/healthz", headers=second).status_code == 200
+        # X-API-Key 与 Authorization 走同一套凭证限流键
+        api_key = {"X-API-Key": "token-one"}
+        assert client.get("/healthz", headers=api_key).status_code == 429
