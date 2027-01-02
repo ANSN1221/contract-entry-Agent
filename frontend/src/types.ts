@@ -104,3 +104,10 @@ export const STATUS_LABELS: Record<TaskStatus, string> = {
   blocked: '已阻塞',
   failed: '已失败',
 }
+
+export interface EventLine {
+  id: number
+  type: string
+  payload: Record<string, unknown>
+  at: string
+}
